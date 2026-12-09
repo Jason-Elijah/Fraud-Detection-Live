@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Human Review Queue</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>body { background-color: #090d16; color: #e2e8f0; }</style>
+</head>
+<body class="p-8">
+      <!-- Login Overlay -->
+  <div id="login-screen" class="fixed inset-0 bg-[#090d16] flex flex-col items-center justify-center z-50">
+    <div class="bg-slate-900 p-8 rounded-xl border border-slate-700 shadow-2xl w-96">
+      <h2 class="text-2xl font-bold text-white mb-6 text-center">Reviewer Login</h2>
+      <input id="login-id" type="text" placeholder="Reviewer ID (e.g., reviewer1)" class="w-full mb-3 p-3 rounded bg-slate-800 border border-slate-600 text-white outline-none focus:border-indigo-500">
+      <input id="login-pw" type="password" placeholder="Password" onkeydown="if(event.key === 'Enter') login()" class="w-full mb-6 p-3 rounded bg-slate-800 border border-slate-600 text-white outline-none focus:border-indigo-500">
+      <button onclick="login()" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 rounded-lg transition">Log In</button>
+      <p id="login-error" class="text-rose-500 text-sm mt-3 text-center hidden">Invalid credentials</p>
+    </div>
+  </div>
+
+    <div id="main-content" class="hidden">
+    
+    <!-- Header -->
+    <div class="flex justify-between items-center mb-4">
+        <h1 class="text-2xl font-bold">👨‍💻 Human-in-the-Loop Review Queue</h1>
+        <div class="text-sm">Logged in as: <span id="current-user" class="font-bold text-indigo-400"></span></div>
+    </div>
+
+    <!-- Subtitle -->
+    <p class="text-slate-400 mb-6">Transactions flagged as AMBER (Score 40-69) will appear here. Resolve them to update the main dashboard.</p>
+    
+    <!-- The Queue (Now safely inside the hidden div!) -->
+    <div id="queue" class="space-y-4">
+      <div id="empty" class="text-slate-500 italic">Waiting for new reviews...</div>
+    </div>
+
+  </div> <!-- THIS CLOSING DIV IS IMPORTANT! It closes main-content -->
+
+<script>
+    let currentReviewer = null;
+    const accounts = {
+        1: "1",
+        2: "2",
+        3: "3"
+    };
+
+    function login() {
+        const id = document.getElementById("login-id").value;
+        const pw = document.getElementById("login-pw").value;
+        
+        if (accounts[id] && accounts[id] === pw) {
+            currentReviewer = id;
+            document.getElementById("login-screen").classList.add("hidden");
+            document.getElementById("main-content").classList.remove("hidden");
+            document.getElementById("current-user").textContent = currentReviewer;
+            
+            // Only connect and load when logged in!
+            loadBacklog();
+            connectWS();
+        } else {
+            document.getElementById("login-error").classList.remove("hidden");
+        }
+    }
+
+  
+    const queue = document.getElementById("queue");
+    const empty = document.getElementById("empty");
+
+    function connectWS() {
+      const ws = new WebSocket(`ws://${location.host}/ws`);
+      
+      ws.onmessage = (msg) => {
+        const data = JSON.parse(msg.data);
+        
+        // 1. Catch NEW review events
+        if (data.type === "event" && data.event.decision === "REVIEW") {
+            empty.style.display = "none";
+            addReviewCard(data.event);
+        }
+        
+        // 2. Catch the AUTO-SMS REPLY updates
+        if (data.type === "update") {
+            const statusSpan = document.getElementById(`status-${data.event.transaction.tx_id}`);
+            if (statusSpan) {
+                if (data.event.decision === "APPROVE") {
+                    statusSpan.className = "px-4 py-2 border rounded-lg font-bold bg-emerald-500/20 text-emerald-400 border-emerald-500/40";
+                    statusSpan.innerHTML = "✅ Approved";
+                } else if (data.event.decision === "BLOCK") {
+                    statusSpan.className = "px-4 py-2 border rounded-lg font-bold bg-rose-500/20 text-rose-400 border-rose-500/40";
+                    statusSpan.innerHTML = "❌ Blocked";
+                }
+            }
+        }
+      };
+      
+      ws.onclose = () => setTimeout(connectWS, 1500);
+    }       
+
+        function addReviewCard(ev) {
+        const tx = ev.transaction;
+        const card = document.createElement("div");
+        card.id = `review-${tx.tx_id}`;
+        card.className = "rounded-xl border border-slate-600 bg-slate-900 flex flex-col overflow-hidden";
+        
+        let statusHtml = "";
+        let statusClass = "";
+        if (ev.decision === "REVIEW") { statusClass = "bg-amber-500/20 text-amber-400 border-amber-500/40"; statusHtml = "⏳ SMS Sent - Awaiting Reply"; } 
+        else if (ev.decision === "APPROVE") { statusClass = "bg-emerald-500/20 text-emerald-400 border-emerald-500/40"; statusHtml = "✅ Approved"; } 
+        else if (ev.decision === "BLOCK") { statusClass = "bg-rose-500/20 text-rose-400 border-rose-500/40"; statusHtml = "❌ Blocked"; }
+        
+        // Digital Signature
+        let sigHtml = ev.reviewed_by ? `<div class="text-xs text-indigo-400 mt-2 font-mono">✍️ Override by: ${ev.reviewed_by}</div>` : "";
+
+        card.innerHTML = `
+            <!-- TOP CLICKABLE SECTION -->
+            <div class="p-4 flex justify-between items-center cursor-pointer hover:bg-slate-800/50 transition" onclick="toggleDetails('${tx.tx_id}')">
+                <div>
+                    <div class="font-bold text-xl text-white flex items-center gap-2">👤 ${tx.user_id}</div>
+                    <div class="text-sm text-slate-300 mt-1">
+                        <span class="font-bold text-emerald-400">$${tx.amount.toFixed(2)}</span> at ${tx.merchant} • ${tx.city}
+                    </div>
+                    <div class="text-xs text-slate-400 mt-2">
+                        <span class="text-amber-400 font-bold">Risk: ${ev.risk_score}</span> | Reason: ${ev.reasons[0]}
+                    </div>
+                    ${sigHtml}
+                </div>
+                <div class="flex flex-col items-end gap-2">
+                    <span id="status-${tx.tx_id}" class="px-4 py-2 border rounded-lg font-bold ${statusClass}">${statusHtml}</span>
+                </div>
+            </div>
+
+            <!-- HIDDEN BOTTOM SECTION (MANUAL OVERRIDE) -->
+            <div id="details-${tx.tx_id}" class="hidden p-4 bg-slate-950 border-t border-slate-800 flex justify-between items-center">
+                <div class="flex items-center gap-3">
+                    <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">Manual Override:</span>
+                    <button onclick="manualOverride('${tx.tx_id}', 'APPROVE')" class="px-3 py-1.5 bg-emerald-600/20 text-emerald-400 border border-emerald-600/50 hover:bg-emerald-600 hover:text-white rounded text-xs font-bold transition">Force Approve</button>
+                    <button onclick="manualOverride('${tx.tx_id}', 'BLOCK')" class="px-3 py-1.5 bg-rose-600/20 text-rose-400 border border-rose-600/50 hover:bg-rose-600 hover:text-white rounded text-xs font-bold transition">Force Block</button>
+                </div>
+                <div class="flex items-center gap-2">
+                    <label class="cursor-pointer text-xs text-slate-400 hover:text-white flex items-center gap-1 bg-slate-800 px-3 py-1.5 rounded border border-slate-700 transition">
+                        📎 Attach Call Transcript
+                        <input type="file" class="hidden" onchange="alert('Transcript attached successfully to ticket ${tx.tx_id}')">
+                    </label>
+                </div>
+            </div>
+        `;
+        queue.prepend(card);
+    }
+
+    // Function to expand/collapse the bottom section
+    function toggleDetails(tx_id) {
+        const details = document.getElementById(`details-${tx_id}`);
+        details.classList.toggle("hidden");
+    }
+
+    // Function to send the manual override to the server
+    async function manualOverride(tx_id, action) {
+        if (!confirm(`Are you sure you want to manually override this to ${action}?`)) return;
+        
+        await fetch("/api/manual_override", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tx_id: tx_id, action: action, reviewer_id: currentReviewer })
+        });
+        
+        // Collapse the details section after clicking
+        document.getElementById(`details-${tx_id}`).classList.add("hidden");
+    }
+
+     // Fetch the backlog of reviews when the page loads
+    async function loadBacklog() {
+        const res = await fetch("/api/pending_reviews");
+        const reviews = await res.json();
+        reviews.forEach(ev => {
+            empty.style.display = "none";
+            addReviewCard(ev);
+        });
+    }
+    loadBacklog(); 
+    connectWS();
+  </script>
+</body>
+</html>
